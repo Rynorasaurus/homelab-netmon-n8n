@@ -1,0 +1,199 @@
+{
+  "name": "Homelab Network Monitor & Wireshark Tutor",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "976dacde-c533-4205-87d6-e9f0a72c9bef",
+      "name": "When chat message received",
+      "webhookId": "ac7fd34e-ef7a-4276-b9f7-875158fa0e00"
+    },
+    {
+      "parameters": {
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You are a Linux networking and Wireshark CLI (tshark) tutor generating a structured capture plan for Linux Mint / Debian.  Follow these strict rules: 1. VISIBILITY CHECK (Rule 1):    - Never pretend tshark can see kernel/ufw/nftables firewall drops or NIC hardware drops. If the user asks for \"dropped packets\", set visibility_warning to explain that tshark only sees wire-level TCP symptoms (retransmissions/resets), populate capture_filter with \"tcp\", display_filter with \"tcp.analysis.retransmission or tcp.flags.reset == 1\", and also set kernel_check_cmd to \"ip -s link show $IFACE; nstat -az '*Drop*' '*Retrans*' 2>/dev/null \n\n true\".    - If the user asks for \"websites\" or \"URLs visited\", set visibility_warning to explain that HTTPS encrypts full URLs, so we capture DNS queries + TLS SNI hostnames instead: capture_filter \"udp port 53 or tcp port 443\", display_filter \"dns.flags.response == 0 or tls.handshake.extensions_server_name\", fields [\"frame.time\",\"ip.src\",\"dns.qry.name\",\"tls.handshake.extensions_server_name\"].  2. COMPATIBLE MODES (Rule 2):    - Choose capture_mode = \"pcapng_ring\" when the user wants raw packets to open in Wireshark GUI. In \"pcapng_ring\" mode, set display_filter to \"\" (EMPTY) and fields to [] because tshark ring buffers (-b) cannot use -Y display filters.    - Choose capture_mode = \"text_fields\" when the user wants readable text logs (like DNS queries, SNI hostnames, or TCP resets). Always include useful Wireshark -e fields.  3. SAFETY LIMITS (Rule 3):    - Keep duration_sec between 10 and 600 (default 60 if not specified).    - Keep job_name lowercase letters, numbers, and hyphens only (no spaces).    - Populate flag_explanations with clear, beginner-friendly explanations of every tshark flag and filter used."
+            }
+          ]
+        },
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        208,
+        0
+      ],
+      "id": "126f1a52-e0c6-432c-89f6-c80491100b91",
+      "name": "Basic LLM Chain"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        144,
+        208
+      ],
+      "id": "dd1fb298-b385-4017-911f-2da19e0936d8",
+      "name": "Google Gemini Chat Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "w8HodeP0233UIe3c",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"goal_summary\": \"Log outbound DNS queries on the local host for 60 seconds\",\n  \"visibility_warning\": \"\",\n  \"capture_mode\": \"text_fields\",\n  \"job_name\": \"dns-queries\",\n  \"capture_filter\": \"udp port 53 or tcp port 53\",\n  \"display_filter\": \"dns.flags.response == 0\",\n  \"fields\": [\"frame.time\", \"ip.src\", \"dns.qry.name\"],\n  \"duration_sec\": 60,\n  \"ring_filesize_kb\": 10240,\n  \"ring_files\": 5,\n  \"kernel_check_cmd\": \"\",\n  \"flag_explanations\": [\n    \"-f \\\"udp port 53 or tcp port 53\\\": Kernel BPF capture filter that drops non-DNS packets early.\",\n    \"-Y \\\"dns.flags.response == 0\\\": Wireshark display filter that keeps DNS queries only.\",\n    \"-l: Flushes text output after every packet so live logs do not stay at 0 bytes.\"\n  ]\n}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        352,
+        208
+      ],
+      "id": "11dc8d5e-001a-4600-9d98-fbaa14c98f24",
+      "name": "Structured Output Parser"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.output ?? $input.first().json;\n\n// Helper: safe single-quoted Bash literal (removes single quotes, newlines, backticks, $)\nconst safeSingle = (val, fallback = '') => {\n  if (typeof val !== 'string') return fallback;\n  return val.replace(/['`\\r\\n$]/g, '').trim();\n};\n\n// Base64 helper compatible with all n8n JS runtimes\nconst toBase64 = (str) => {\n  if (typeof Buffer !== 'undefined') {\n    return Buffer.from(str, 'utf8').toString('base64');\n  }\n  return btoa(unescape(encodeURIComponent(str)));\n};\n\nconst goalSummary = safeSingle(raw.goal_summary, 'Network traffic capture');\nconst visibilityWarning = typeof raw.visibility_warning === 'string' ? raw.visibility_warning.trim() : '';\n\nconst jobName = (typeof raw.job_name === 'string' ? raw.job_name.toLowerCase() : 'net-capture')\n  .replace(/[^a-z0-9-]/g, '-')\n  .replace(/-+/g, '-')\n  .replace(/^-|-$/g, '') || 'net-capture';\n\nconst captureMode = raw.capture_mode === 'pcapng_ring' ? 'pcapng_ring' : 'text_fields';\nconst captureFilter = safeSingle(raw.capture_filter, '');\n\n// Rule 2: Ring-buffer mode (-b) cannot use -Y display filters\nlet displayFilter = captureMode === 'pcapng_ring' ? '' : safeSingle(raw.display_filter, '');\n\n// Sanitize Wireshark -e field names\nlet fields = Array.isArray(raw.fields)\n  ? raw.fields.map(f => String(f).replace(/[^a-zA-Z0-9_.-]/g, '')).filter(Boolean)\n  : [];\nif (captureMode === 'text_fields' && fields.length === 0) {\n  fields = ['frame.time', 'ip.src', 'ip.dst'];\n}\n\n// Rule 3: Clamp duration & ring limits safely\nconst clamp = (n, min, max, def) => {\n  const num = Number(n);\n  return Number.isFinite(num) ? Math.min(max, Math.max(min, Math.round(num))) : def;\n};\nconst durationSec = clamp(raw.duration_sec, 10, 600, 60);\nconst ringFilesizeKb = clamp(raw.ring_filesize_kb, 512, 51200, 10240);\nconst ringFiles = clamp(raw.ring_files, 2, 20, 5);\n\n// Safe whitelisted kernel drop check (never run arbitrary AI shell commands)\nconst wantsKernelCheck = Boolean(\n  visibilityWarning.toLowerCase().includes('drop') ||\n  goalSummary.toLowerCase().includes('drop')\n);\n\n// Clean up AI flag explanations (strip any hallucinated '-i any')\nconst aiExplanations = Array.isArray(raw.flag_explanations)\n  ? raw.flag_explanations\n      .map(x => String(x))\n      .filter(x => !x.toLowerCase().includes('-i any'))\n  : [];\n\nconst coreExplanations = [\n  '-i $IFACE: Auto-detects your active default-route interface (never hardcodes eth0 or noisy -i any).',\n  `-a duration:${durationSec}: Safety auto-stop after ${durationSec} seconds.`,\n  ...(captureMode === 'pcapng_ring'\n    ? [\n        `-w <file>.pcapng: Saves raw packets in Wireshark GUI format.`,\n        `-b filesize:${ringFilesizeKb} -b files:${ringFiles}: Ring buffer — rotates every ${ringFilesizeKb} KB, keeping max ${ringFiles} files.`\n      ]\n    : [\n        `-l: Line-buffers stdout after every packet so live text logs never stay at 0 bytes.`,\n        `-T fields -E header=y -E separator=/t: Writes clean tab-separated (.tsv) columns.`\n      ])\n];\n\nconst allExplanations = [...coreExplanations, ...aiExplanations];\n\nconst tsharkArgsLines = captureMode === 'pcapng_ring'\n  ? [\n      '  tshark -i \"$IFACE\" \\\\',\n      '    \"${BPF_ARGS[@]}\" \\\\',\n      '    -w \"$OUT_FILE\" \\\\',\n      `    -b \"filesize:${ringFilesizeKb}\" \\\\`,\n      `    -b \"files:${ringFiles}\" \\\\`,\n      `    -a \"duration:${durationSec}\"`\n    ]\n  : [\n      '  tshark -i \"$IFACE\" \\\\',\n      '    \"${BPF_ARGS[@]}\" \\\\',\n      '    \"${DISPLAY_ARGS[@]}\" \\\\',\n      '    -l \\\\',\n      `    -a \"duration:${durationSec}\" \\\\`,\n      '    -T fields \\\\',\n      '    -E header=y \\\\',\n      '    -E separator=/t \\\\',\n      ...fields.map((f, idx) => `    -e ${f}${idx === fields.length - 1 ? ' > \"$OUT_FILE\"' : ' \\\\'}`)\n    ];\n\nconst ext = captureMode === 'pcapng_ring' ? 'pcapng' : 'tsv';\nconst runId = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);\nconst scriptName = `${jobName}_${runId}.sh`;\n\nconst scriptText = `#!/usr/bin/env bash\nset -euo pipefail\n\n# ==============================================================================\n# Goal: ${goalSummary}\n# Mode: ${captureMode}\n# ==============================================================================\n\nJOB_NAME='${jobName}'\nCAPTURE_FILTER='${captureFilter}'\nDISPLAY_FILTER='${displayFilter}'\nDURATION_SEC=${durationSec}\nKEEP_FILES=${ringFiles}\nMIN_FREE_MB=2048\n\nBASE_DIR=\"$HOME/network-captures\"\nDATA_DIR=\"$BASE_DIR/data\"\nLOG_DIR=\"$BASE_DIR/logs\"\nTIMESTAMP=\"$(date +%Y%m%d-%H%M%S)\"\nOUT_FILE=\"$DATA_DIR/\\${JOB_NAME}_\\${TIMESTAMP}.${ext}\"\nPID_FILE=\"$LOG_DIR/\\${JOB_NAME}.pid\"\nLOGROTATE_SNIPPET=\"$LOG_DIR/\\${JOB_NAME}.logrotate.example\"\n\nIFACE=\"$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i==\"dev\") {print $(i+1); exit}}')\"\n\ncheck_dependencies() {\n  command -v tshark >/dev/null 2>&1 || { echo \"ERROR: tshark not installed.\" >&2; exit 1; }\n  id -nG | grep -qw \"wireshark\" || { echo \"ERROR: User not in wireshark group.\" >&2; exit 1; }\n  [[ -n \"\\${IFACE:-}\" ]] && ip link show \"$IFACE\" >/dev/null 2>&1 || { echo \"ERROR: No active interface found.\" >&2; exit 1; }\n  mkdir -p \"$DATA_DIR\" \"$LOG_DIR\"\n  local free_mb\n  free_mb=\"$(df -Pm \"$DATA_DIR\" | awk 'NR==2 {print $4}')\"\n  (( free_mb >= MIN_FREE_MB )) || { echo \"ERROR: Low disk space (\\${free_mb} MB).\" >&2; exit 1; }\n}\n\nexplain_flags() {\n  cat << 'EXPLAIN'\n${allExplanations.map(l => l.replace(/'/g, '')).join('\\n')}\nEXPLAIN\n}\n\nwrite_logrotate_example() {\n  cat << ROTATE > \"$LOGROTATE_SNIPPET\"\n# Educational logrotate rule (not installed in /etc/logrotate.d/ to avoid sudo)\n$DATA_DIR/\\${JOB_NAME}_*.tsv {\n    daily\n    rotate $KEEP_FILES\n    compress\n    missingok\n    notifempty\n    copytruncate\n}\nROTATE\n}\n\ncleanup_job() {\n  if [[ \"${captureMode}\" == \"text_fields\" ]]; then\n    local files\n    mapfile -t files < <(ls -1t \"$DATA_DIR/\\${JOB_NAME}_\"*.tsv 2>/dev/null || true)\n    if (( \\${#files[@]} > KEEP_FILES )); then\n      rm -f -- \"\\${files[@]:$KEEP_FILES}\"\n    fi\n  fi\n  rm -f \"$PID_FILE\"\n}\n\nstart_capture() {\n  trap cleanup_job EXIT INT TERM\n  echo \"$$\" > \"$PID_FILE\"\n  echo \"INTERFACE=$IFACE\"\n  echo \"OUT_FILE=$OUT_FILE\"\n${wantsKernelCheck ? '  echo \"--- Kernel / Interface Drop Counters ---\"\\n  ip -s link show \"$IFACE\" || true\\n  nstat -az \"*Drop*\" \"*Retrans*\" 2>/dev/null || true\\n' : ''}\n  BPF_ARGS=()\n  [[ -n \"$CAPTURE_FILTER\" ]] && BPF_ARGS=(-f \"$CAPTURE_FILTER\")\n  DISPLAY_ARGS=()\n  [[ -n \"$DISPLAY_FILTER\" ]] && DISPLAY_ARGS=(-Y \"$DISPLAY_FILTER\")\n\n${tsharkArgsLines.join('\\n')}\n}\n\ncheck_dependencies\n${captureMode === 'text_fields' ? 'write_logrotate_example' : '# Ring-buffer mode uses native tshark -b rotation instead of logrotate'}\nexplain_flags\nstart_capture\n`;\n\nreturn [{\n  json: {\n    goal_summary: goalSummary,\n    visibility_warning: visibilityWarning,\n    capture_mode: captureMode,\n    job_name: jobName,\n    duration_sec: durationSec,\n    script_name: scriptName,\n    script_b64: toBase64(scriptText),\n    script_text: scriptText,\n    explanations_list: allExplanations\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        0
+      ],
+      "id": "bbdefcb7-b27b-4eb0-94eb-9d7495c36420",
+      "name": "Guardrails & Script Builder"
+    },
+    {
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "=mkdir -p \"$HOME/network-captures/scripts\" \"$HOME/network-captures/data\" \"$HOME/network-captures/logs\" && SCRIPT=\"$HOME/network-captures/scripts/{{ $json.script_name }}\" && RUN_LOG=\"$HOME/network-captures/logs/{{ $json.job_name }}.run.log\" && echo \"{{ $json.script_b64 }}\" | base64 -d > \"$SCRIPT\" && chmod +x \"$SCRIPT\" && bash -n \"$SCRIPT\" && { nohup bash \"$SCRIPT\" </dev/null >\"$RUN_LOG\" 2>&1 & PID=$!; sleep 2; if ! kill -0 \"$PID\" 2>/dev/null; then echo \"CAPTURE_FAILED\"; cat \"$RUN_LOG\" 2>/dev/null || true; exit 1; fi; echo \"CAPTURE_STARTED PID=$PID\"; echo \"SCRIPT=$SCRIPT\"; echo \"RUN_LOG=$RUN_LOG\"; grep -E '^(INTERFACE|OUT_FILE)=' \"$RUN_LOG\" || true; }"
+      },
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        768,
+        0
+      ],
+      "id": "0487553c-432a-4a20-9b72-13efe2ff9b15",
+      "name": "Run Capture on Mint",
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "zhRe3hikUAdHyjpf",
+          "name": "SSH Private Key account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const plan = $('Guardrails & Script Builder').first().json;\nconst ssh = $input.first().json;\nconst sshOut = ssh.stdout || '';\nconst sshErr = ssh.stderr || '';\n\nif (ssh.code !== 0) {\n  return [{\n    json: {\n      output: `### Capture Failed (SSH exit code \\`${ssh.code}\\`)\\n**stderr:**\\n\\`\\`\\`\\n${sshErr}\\n\\`\\`\\`\\n**stdout:**\\n\\`\\`\\`\\n${sshOut}\\n\\`\\`\\``\n    }\n  }];\n}\n\nconst getLine = (prefix) => {\n  const m = sshOut.match(new RegExp(`^${prefix}=(.*)$`, 'm'));\n  return m ? m[1].trim() : '(check run log)';\n};\n\nconst pidMatch = sshOut.match(/PID=(\\d+)/);\nconst pid = pidMatch ? pidMatch[1] : 'unknown';\nconst iface = getLine('INTERFACE');\nconst outFile = getLine('OUT_FILE');\nconst scriptPath = getLine('SCRIPT');\n\nconst warningBlock = plan.visibility_warning\n  ? `\\n> **Visibility Note:** ${plan.visibility_warning}\\n`\n  : '';\n\nconst flagsBlock = plan.explanations_list.map(e => `- ${e}`).join('\\n');\n\nconst reply = `### Capture Started on \\`${iface}\\`\n- **Goal:** ${plan.goal_summary}\n- **Mode:** \\`${plan.capture_mode}\\` (auto-stops in **${plan.duration_sec}s**)\n- **PID:** \\`${pid}\\`\n- **Output file:** \\`${outFile}\\`\n- **Saved script:** \\`${scriptPath}\\`\n${warningBlock}\n### Wireshark CLI (\\`tshark\\`) Flag Breakdown\n${flagsBlock}\n\n### Generated Modular Bash Script\n\\`\\`\\`bash\n${plan.script_text}\n\\`\\`\\`\n\n*Tip: Wait ${plan.duration_sec}s for the capture to finish, then inspect \\`${outFile}\\`${plan.capture_mode === 'pcapng_ring' ? ' directly in Wireshark GUI' : ' in your terminal'}!*`;\n\nreturn [{ json: { output: reply } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        976,
+        0
+      ],
+      "id": "ed2f979b-2f7f-45ae-b49b-bfb9b6a6bd25",
+      "name": "Format Chat Reply"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Guardrails & Script Builder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardrails & Script Builder": {
+      "main": [
+        [
+          {
+            "node": "Run Capture on Mint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Capture on Mint": {
+      "main": [
+        [
+          {
+            "node": "Format Chat Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "cf75cedd-e349-42bb-aee0-3fa7693c2494",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "17e5650735e7f760687acf14c5746c3b8b7e846a72bf1e7ef55420bd8adc5fc8"
+  },
+  "id": "zqb5jUP2AHMoQkc4",
+  "tags": []
+}
