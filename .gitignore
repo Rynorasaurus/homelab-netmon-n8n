@@ -1,0 +1,18 @@
+# Packet captures & logs (privacy/security)
+*.pcap
+*.pcapng
+*.cap
+*.log
+*.tsv
+*.pid
+captures/
+
+# Secrets & credentials
+.env
+*.key
+*.pem
+*credentials*.json
+
+# OS / editor clutter
+.DS_Store
+*.swp
